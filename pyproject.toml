@@ -1,0 +1,17 @@
+[project]
+name = "ma-trace"
+version = "0.1.0"
+description = "Synthetic retail workflow for the MA-TRACE capstone"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "langgraph>=1,<2",
+    "langchain-core>=1.2,<2",
+    "langchain-ollama>=1,<2",
+    "pydantic>=2.12,<3",
+]
+
+[dependency-groups]
+dev = ["httpx>=0.28,<1", "pytest>=8,<10"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
