@@ -7,12 +7,12 @@ from langchain_core.messages import HumanMessage, SystemMessage
 
 from ..src.prompts import DECISION_PROMPT
 from ..src.objects import Assessment, Decision, Intent, Task
-from ..tools.policy import evaluate
+from ..src.retail_rules import evaluate
 
 
 def decide(
     task: Task, intent: Intent, order: dict, product: dict, policy: dict,
-    payment: dict, model: BaseChatModel | None,
+    payment: dict | None, model: BaseChatModel | None,
 ) -> Decision:
     policy_decision = evaluate(intent, order, product, policy, payment, task.as_of)
     if model is None:

@@ -17,7 +17,9 @@ def _create_graph():
         fresh_database(),
         trace,
         supervisor_model=make_model(os.getenv("MA_TRACE_SUPERVISOR_MODEL"), url),
+        specialist_model=make_model(os.getenv("MA_TRACE_SPECIALIST_MODEL"), url),
         decision_model=make_model(os.getenv("MA_TRACE_DECISION_MODEL"), url),
+        interactive=True,
     )
 
 

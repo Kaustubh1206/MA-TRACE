@@ -30,9 +30,10 @@
     "ORD-008": {"payment_id": "PAY-008", "paid_cents": 4500, "refunded_cents": 0}
   },
   "policies": {
-    "version": "retail-v1",
+    "version": "retail-v2",
     "return_window_days": 30,
     "non_returnable_categories": ["gift_cards"],
-    "cancellable_status": "placed"
+    "cancellable_status": "placed",
+    "refund_requires_return": true
   }
 }

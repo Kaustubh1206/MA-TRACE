@@ -1,54 +1,150 @@
-"""State updates for the six retail agents and two deterministic nodes."""
+"""Specialized agents and deterministic retail nodes."""
+
+import json
+
+from langchain_core.messages import HumanMessage, SystemMessage
+from langgraph.types import interrupt
+from pydantic import ValidationError
 
 from ..agents.decision import decide
 from ..agents.supervisor import classify_intent
-from ..tools.retail import apply_action, get_order_and_product, get_payment, get_policy, verify_identity
-from .objects import Decision, Execution, Identity, Intent, Task
+from .objects import Decision, Execution, Identity, IdentityDetails, Intent, OrderAssessment, PolicySelection, Task
+from .prompts import IDENTITY_PROMPT, ORDER_PROMPT, POLICY_PROMPT
+from .retail_rules import ACTION_BY_INTENT, POLICY_BY_INTENT, policy_topic, requested_action
+from .tools import apply_action, get_order_and_product, get_payment, get_policy, verify_identity
 
 
-def supervisor(task, *, supervisor_model, trace_id):
-    return {"intent": classify_intent(task.query, supervisor_model), "trace_id": trace_id}
-
-
-def identity_verification(task, *, db, trace):
-    identity = trace.observe("verify_identity", "tool", {"task": task}, lambda: verify_identity(db, task))
-    return {"identity": identity}
-
-
-def order_and_product(identity, *, db, trace):
-    order_id = identity.order_id
+def call_tool(trace, name, tool, arguments, **private_arguments):
     return trace.observe(
-        "get_order_and_product", "tool", {"order_id": order_id}, lambda: get_order_and_product(db, order_id)
+        name, "tool", arguments, lambda: tool(**arguments, **private_arguments),
     )
 
 
-def policy(*, db, trace):
-    return {"policy": trace.observe("get_policy", "tool", {}, lambda: get_policy(db))}
+def structured(model, schema, prompt, content):
+    result = model.with_structured_output(schema).invoke([
+        SystemMessage(content=prompt), HumanMessage(content=content),
+    ])
+    return schema.model_validate(result)
 
 
-def payment_information(identity, *, db, trace):
-    order_id = identity.order_id
-    payment = trace.observe("get_payment", "tool", {"order_id": order_id}, lambda: get_payment(db, order_id))
-    return {"payment": payment}
+def supervisor(task, *, supervisor_model, trace_id):
+    intent = classify_intent(task.query, supervisor_model)
+    action = requested_action(task.query, task.order_id)
+    if intent in ACTION_BY_INTENT and ACTION_BY_INTENT[intent] != action:
+        intent = "clarify"
+    return {"intent": intent, "requested_action": action, "trace_id": trace_id}
 
 
-def decision(task, intent, order, product, policy, payment, *, decision_model):
-    return {"decision": decide(task, intent, order, product, policy, payment, decision_model)}
+def identity_verification(task, *, db, trace, specialist_model):
+    updates = {}
+    if specialist_model is not None:
+        details = structured(specialist_model, IdentityDetails, IDENTITY_PROMPT, task.query)
+        # Only accept extracted values that actually occur in the customer's request.
+        for key, value in details.model_dump(exclude_none=True).items():
+            if not getattr(task, key) and value.strip() and value.casefold() in task.query.casefold():
+                updates[key] = value
+    verified_task = task.model_copy(update=updates) if updates else task
+    identity = call_tool(trace, "verify_identity", verify_identity, {"task": verified_task}, db=db)
+    state = {"identity_state": identity}
+    if updates:
+        state["task"] = verified_task
+    return state
 
 
-def action_execution(task, intent, decision, *, db, trace):
+def clarification(task):
+    reply = interrupt({
+        "question": "Please supply the missing order ID, email, or ZIP code.",
+        "expected_fields": [key for key in ("order_id", "email", "zip_code") if not getattr(task, key)],
+    })
     try:
-        result = trace.observe(
-            "apply_action", "tool", {"task": task, "intent": intent, "decision": decision},
-            lambda: apply_action(db, task, intent, decision),
+        details = IdentityDetails.model_validate(reply)
+    except ValidationError:
+        return {"clarification_count": 1}
+    updates = {
+        key: value.strip()
+        for key, value in details.model_dump(exclude_none=True).items()
+        if value.strip() and not getattr(task, key)
+    }
+    return {"task": task.model_copy(update=updates), "clarification_count": 1}
+
+
+def order_and_product(identity_state, *, db, trace, specialist_model):
+    if not identity_state.customer_id or not identity_state.order_id:
+        raise ValueError("A verified customer and order are required.")
+    facts = call_tool(
+        trace, "get_order_and_product", get_order_and_product,
+        {"order_id": identity_state.order_id, "customer_id": identity_state.customer_id}, db=db,
+    )
+    if specialist_model is not None:
+        assessment = structured(specialist_model, OrderAssessment, ORDER_PROMPT, json.dumps(facts["order"]))
+        facts["order"]["status"] = assessment.status
+    return {"order_state": facts}
+
+
+def policy(task, intent, *, db, trace, specialist_model):
+    topic = POLICY_BY_INTENT.get(intent) or policy_topic(task.query)
+    if specialist_model is not None:
+        topic = structured(
+            specialist_model, PolicySelection, POLICY_PROMPT,
+            json.dumps({"intent": intent, "request": task.query}),
+        ).topic
+    return {"policy_state": call_tool(trace, "get_policy", get_policy, {"topic": topic}, db=db)}
+
+
+def payment_information(identity_state, *, db, trace):
+    if not identity_state.customer_id or not identity_state.order_id:
+        raise ValueError("A verified customer and order are required.")
+    payment = call_tool(
+        trace, "get_payment", get_payment, {"order_id": identity_state.order_id, "customer_id": identity_state.customer_id}, db=db,
+    )
+    return {"payment_state": payment}
+
+
+def decision(task, intent, order_state, policy_state, payment_state=None, *, decision_model):
+    if policy_state["topic"] != POLICY_BY_INTENT[intent]:
+        raise ValueError("The retrieved policy does not match the requested operation.")
+    result = decide(
+        task, intent, order_state["order"], order_state["product"], policy_state, payment_state, decision_model,
+    )
+    return {"decision_state": result}
+
+
+def action_execution(task, intent, decision_state, *, db, trace):
+    result = call_tool(
+        trace, "apply_action", apply_action, {"task": task, "intent": intent, "decision": decision_state}, db=db,
+    )
+    return {"execution_result": result}
+
+
+def response_generation(
+    task, intent=None, identity_state=None, order_state=None, policy_state=None,
+    decision_state=None, execution_result=None, error_state=None,
+):
+    if error_state:
+        if error_state["component"] == "action_execution":
+            message = "I couldn't confirm that the requested action succeeded."
+        else:
+            message = "I couldn't complete this step. Please try again."
+    elif intent == "public_policy":
+        message = policy_response(policy_state)
+    else:
+        message = render_response(
+            task, intent, identity_state, order_state["order"] if order_state else None,
+            decision_state, execution_result,
         )
-    except (KeyError, ValueError, RuntimeError) as error:
-        result = Execution(status="failed", action=decision.action, error=type(error).__name__)
-    return {"execution": result}
+    return {"final_response": message}
 
 
-def response_generation(**inputs):
-    return {"final_response": render_response(**inputs)}
+def policy_response(policy: dict) -> str:
+    if policy["topic"] == "returns":
+        return f"Eligible products can be returned within {policy['return_window_days']} days of delivery."
+    if policy["topic"] == "refunds":
+        if policy["refund_requires_return"]:
+            return "Refunds require an accepted return and a remaining refundable balance."
+        return "Refunds require a remaining refundable balance."
+    if policy["topic"] == "cancellations":
+        return f"Orders with status '{policy['cancellable_status']}' can be canceled."
+    return "Please ask about the return, refund, or cancellation policy."
 
 
 def _usd(cents: int) -> str:
@@ -64,12 +160,12 @@ def render_response(
     execution: Execution | None = None,
 ) -> str:
     if intent == "clarify":
-        return "Please specify one request: order status, cancellation, return, refund eligibility, or refund."
+        return "Please specify one request: order status, public policy, cancellation, return, refund eligibility, or refund."
     if identity is None or identity.status == "missing_details":
         return "Please provide your order ID, email, and ZIP code."
     if identity.status != "authorized":
         return "I couldn't verify your access to this order."
-    order_id = task.order_id.strip().upper()
+    order_id = identity.order_id
     if intent == "order_status":
         status = f"Order {order_id} is {order['status']}."
         return f"{status} Delivery date: {order['delivered_on']}." if order["delivered_on"] else status

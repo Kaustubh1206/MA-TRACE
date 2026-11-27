@@ -16,7 +16,8 @@ class TraceEvent(TypedDict):
     parent_executor: str | None
     inputs: dict
     state_sources: dict[str, str | None]
-    status: NotRequired[Literal["completed", "error"]]
+    started_at: str
+    status: NotRequired[Literal["completed", "error", "interrupted"]]
     output: NotRequired[object]
     error: NotRequired[str]
     duration_ms: NotRequired[float]

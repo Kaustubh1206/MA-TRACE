@@ -7,6 +7,7 @@ from langchain_core.messages import HumanMessage, SystemMessage
 
 from ..src.prompts import INTENT_PROMPT
 from ..src.objects import Intent, IntentResult
+from ..src.retail_rules import ACTION_BY_INTENT, policy_topic, requested_action
 
 
 def classify_intent(query: str, model: BaseChatModel | None) -> Intent:
@@ -18,6 +19,15 @@ def classify_intent(query: str, model: BaseChatModel | None) -> Intent:
 
     # A small, reproducible offline baseline for direct, single-intent requests.
     query = query.casefold()
+    action = requested_action(query)
+    if action:
+        return next(intent for intent, verb in ACTION_BY_INTENT.items() if verb == action)
+    if (
+        "policy" in query or re.search(r"\b(?:how (?:do|does|can)|what are|return window)\b", query)
+    ) and policy_topic(query) != "unsupported" and not re.search(
+        r"\b(?:my order|ord-\d|am i eligible)\b", query
+    ):
+        return "public_policy"
     matches = []
     if re.search(r"\b(?:cancel|cancellation)\b", query):
         matches.append("cancel_order")

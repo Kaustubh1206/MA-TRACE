@@ -7,7 +7,7 @@ from pydantic import BaseModel, Field
 
 Intent = Literal[
     "order_status", "cancel_order", "return_product",
-    "refund_eligibility", "process_refund", "clarify",
+    "refund_eligibility", "process_refund", "public_policy", "clarify",
 ]
 Action = Literal["cancel", "return", "refund"]
 
@@ -51,3 +51,17 @@ class Execution(BaseModel):
     replayed: bool = False
     error: str | None = None
     changes: dict = Field(default_factory=dict)
+
+
+class IdentityDetails(BaseModel, extra="forbid"):
+    order_id: str | None = None
+    email: str | None = None
+    zip_code: str | None = None
+
+
+class OrderAssessment(BaseModel):
+    status: Literal["placed", "shipped", "delivered", "returned", "canceled"]
+
+
+class PolicySelection(BaseModel):
+    topic: Literal["returns", "refunds", "cancellations", "unsupported"]

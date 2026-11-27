@@ -24,6 +24,10 @@ def main() -> None:
     parser.add_argument(
         "--decision-model", default=os.getenv("MA_TRACE_DECISION_MODEL"), help="Ollama model for Decision",
     )
+    parser.add_argument(
+        "--specialist-model", default=os.getenv("MA_TRACE_SPECIALIST_MODEL"),
+        help="Ollama model for Identity, Order, and Policy",
+    )
     parser.add_argument("--ollama-url", default=os.getenv("MA_TRACE_OLLAMA_URL", "http://127.0.0.1:11434"))
     parser.add_argument("--trace", type=Path, help="Write this execution to a local JSONL file")
     args = parser.parse_args()
@@ -35,6 +39,7 @@ def main() -> None:
     result = run_task(
         task,
         supervisor_model=make_model(args.model, args.ollama_url),
+        specialist_model=make_model(args.specialist_model, args.ollama_url),
         decision_model=make_model(args.decision_model, args.ollama_url),
         trace_path=args.trace,
     )
