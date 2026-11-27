@@ -7,6 +7,8 @@ from time import perf_counter
 
 from pydantic import BaseModel
 
+from .schemas import ExecutorType, TraceEvent
+
 
 def json_value(value):
     if isinstance(value, BaseModel):
@@ -20,17 +22,17 @@ class RunTrace:
     def __init__(self, trace_id: str, task_id: str):
         self.trace_id = trace_id
         self.task_id = task_id
-        self.events = []
-        self.producers = {}
-        self.parent = None
+        self.events: list[TraceEvent] = []
+        self.producers: dict[str, str] = {}
+        self.parent: TraceEvent | None = None
 
-    def observe(self, executor: str, executor_type: str, inputs: dict, call):
+    def observe(self, executor: str, executor_type: ExecutorType, inputs: dict, call):
         args = json_value(inputs)
         if isinstance(args.get("task"), dict):
             args["task"].pop("email", None)
             args["task"].pop("zip_code", None)
         parent = self.parent
-        event = {
+        event: TraceEvent = {
             "event_id": f"{self.trace_id}:{len(self.events) + 1}",
             "trace_id": self.trace_id,
             "task_id": self.task_id,

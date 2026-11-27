@@ -16,9 +16,9 @@ The project uses Python 3.12. uv supplies a repository-local `.venv`.
 ## Run a task
 
 ```sh
-uv run --locked python -m retail_mas "Am I eligible for a refund?" \
+uv run --locked python main.py "Am I eligible for a refund?" \
   --order-id ORD-006 --email maya@example.test --zip-code 10038 \
-  --trace artifacts/refund-check.jsonl
+  --trace data/traces/refund-check.jsonl
 ```
 
 The expected response is `Order ORD-006 is eligible for a refund of $18.00.` An explicit request such as `Please process my refund` runs the refund action. The order ID, email, and ZIP code are separate request inputs. All example data are synthetic. With no model flags, the Supervisor uses a limited keyword classifier and the Decision Agent uses the deterministic policy. These settings let you isolate workflow errors from model errors.
@@ -34,13 +34,30 @@ ollama pull qwen3:0.6b
 ```
 
 ```sh
-uv run --locked python -m retail_mas "Please process my refund" \
+uv run --locked python main.py "Please process my refund" \
   --order-id ORD-006 --email maya@example.test --zip-code 10038 \
   --model qwen3:4b --decision-model llama3.1:8b \
-  --trace artifacts/refund-with-models.jsonl
+  --trace data/traces/refund-with-models.jsonl
 ```
 
 Choose the two tags independently. Set `--ollama-url` if your server uses a different address. The Supervisor returns a typed intent and the Decision Agent can use a model to assess eligibility. A model can make an eligibility assessment that disagrees with policy. The workflow records that assessment, requires policy approval for successful actions, and derives all amounts in Python. Starting with `qwen3:0.6b` requires the smallest of the three downloads.
+
+For reusable local settings, copy `.env.example` to `.env`, edit it, and run `source .env` in your shell. CLI flags override those settings. Both `python main.py` and `python -m retail_mas` accept the same arguments.
+
+## Where to read the code
+
+| Path | Purpose |
+| --- | --- |
+| `main.py` | Command-line entry point |
+| `retail_mas/src/graphs.py` | LangGraph wiring and isolated task runs |
+| `retail_mas/src/nodes.py` and `retail_mas/src/routing.py` | State updates and branch decisions |
+| `retail_mas/src/state.py` and `retail_mas/src/objects.py` | Shared state and validated request and result types |
+| `retail_mas/src/models.py` and `retail_mas/src/prompts.py` | Ollama model setup and model instructions |
+| `retail_mas/agents/` | Supervisor and Decision logic |
+| `retail_mas/tools/` | Identity checks, lookups, policy rules, and transaction execution |
+| `retail_mas/database/` and `data/database/` | Fixture loader, runtime copies, and synthetic records |
+| `matrace/tracing/` | Raw event fields and JSONL collection |
+| `tests/` | Workflow, transaction, and model adapter checks |
 
 ## Workflow and state
 
@@ -57,6 +74,6 @@ Choose the two tags independently. Set `--ollama-url` if your server uses a diff
 
 The identity, order, policy, and payment agents call deterministic tools. The graph short-circuits on clarification and verification failure. An order status inquiry ends after order retrieval. A read-only refund check and a policy denial both bypass Action Execution.
 
-`retail_mas/data/retail.json` contains a small hand-authored fixture. Each order contains one product and one payment record. Each task starts from a deep copy with an empty transaction ledger and uses a fixed default evaluation date of November 27, 2026. A placed order can be canceled and its remaining balance refunded together. A delivered order can be returned within 30 days inclusive, subject to product and category restrictions. Return acceptance changes the order to `returned`. A separate refund request can then refund the remaining balance. Already-returned fixture orders let you exercise this in independent runs. All money uses integer USD cents. The action tool checks authorization, eligibility, action, and amount against runtime data. Repeating the same authorized action inside a run reuses the ledger result.
+`data/database/retail.json` contains a small hand-authored fixture. Each order contains one product and one payment record. Each task starts from a deep copy with an empty transaction ledger and uses a fixed default evaluation date of November 27, 2026. A placed order can be canceled and its remaining balance refunded together. A delivered order can be returned within 30 days inclusive, subject to product and category restrictions. Return acceptance changes the order to `returned`. A separate refund request can then refund the remaining balance. Already-returned fixture orders let you exercise this in independent runs. All money uses integer USD cents. The action tool checks authorization, eligibility, action, and amount against runtime data. Repeating the same authorized action inside a run reuses the ledger result.
 
 Optional local JSONL logging records node and tool inputs and outputs, parent invocation IDs, state field producers, routing decisions, duration, and runtime record changes. Use a different trace path for each run. The traces include the synthetic request text. Phase 1 supplies the retail workflow and raw observations. The independent evaluation dataset, controlled fault injection, Transition Unit builder, dependency graph, and diagnosis pipeline are subsequent phases.

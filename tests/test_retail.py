@@ -6,8 +6,10 @@ import pytest
 from langchain_ollama import ChatOllama
 
 from retail_mas import graph
-from retail_mas.database import FIXTURE, apply_action, fresh_database, load_fixture
+from retail_mas.database import FIXTURE, fresh_database, load_fixture
 from retail_mas.schemas import Decision, Execution, Identity, Task
+from retail_mas.src import nodes
+from retail_mas.tools.retail import apply_action
 
 
 def task(query, order_id="ORD-001", **overrides):
@@ -138,7 +140,7 @@ def test_execution_error_is_traced_and_does_not_confirm_success(monkeypatch):
     def fail(*args):
         raise RuntimeError("simulated runtime failure")
 
-    monkeypatch.setattr(graph, "apply_action", fail)
+    monkeypatch.setattr(nodes, "apply_action", fail)
     result = graph.run_task(task("Please process my refund", "ORD-006"))
     assert result.state["execution"].status == "failed"
     assert "couldn't confirm" in result.state["final_response"]
