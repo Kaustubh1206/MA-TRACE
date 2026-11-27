@@ -5,9 +5,12 @@ from typing import TypedDict
 from .objects import Decision, Execution, Identity, Intent, Task
 
 
-class RetailState(TypedDict, total=False):
-    trace_id: str
+class RetailInput(TypedDict):
     task: Task
+
+
+class RetailState(RetailInput, total=False):
+    trace_id: str
     intent: Intent
     identity: Identity
     order: dict

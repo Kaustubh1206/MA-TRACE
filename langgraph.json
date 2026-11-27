@@ -1,0 +1,7 @@
+{
+  "dependencies": ["."],
+  "graphs": {
+    "retail": "./retail_mas/src/studio.py:make_studio_graph"
+  },
+  "env": ".env"
+}

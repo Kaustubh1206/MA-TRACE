@@ -14,7 +14,7 @@ from matrace.tracing.schemas import TraceEvent
 from ..database import fresh_database
 from . import nodes, routing
 from .objects import Task
-from .state import RetailState
+from .state import RetailInput, RetailState
 
 
 @dataclass
@@ -24,13 +24,17 @@ class RunResult:
     events: list[TraceEvent]
 
 
-def _build_graph(db: dict, trace: RunTrace, supervisor_model, decision_model):
-    graph = StateGraph(RetailState)
+def build_graph(db: dict, trace: RunTrace, supervisor_model=None, decision_model=None):
+    graph = StateGraph(RetailState, input_schema=RetailInput)
 
     def add_node(name, handler, required=(), optional=(), *, kind="agent"):
         def invoke(state):
             inputs = {key: state[key] for key in required}
             inputs.update({key: state[key] for key in optional if key in state})
+            if "task" in inputs:
+                # The Studio API supplies JSON, while the Python CLI supplies a Task.
+                inputs["task"] = Task.model_validate(inputs["task"])
+                trace.task_id = inputs["task"].task_id
             return trace.observe(name, kind, inputs, lambda: handler(**inputs))
 
         graph.add_node(name, invoke)
@@ -42,7 +46,10 @@ def _build_graph(db: dict, trace: RunTrace, supervisor_model, decision_model):
 
         graph.add_conditional_edges(name, select, destinations)
 
-    add_node("supervisor", partial(nodes.supervisor, supervisor_model=supervisor_model), ("task",))
+    add_node(
+        "supervisor", partial(nodes.supervisor, supervisor_model=supervisor_model, trace_id=trace.trace_id),
+        ("task",),
+    )
     add_node("identity_verification", partial(nodes.identity_verification, db=db, trace=trace), ("task",))
     add_node("order_and_product", partial(nodes.order_and_product, db=db, trace=trace), ("identity",))
     add_node("policy", partial(nodes.policy, db=db, trace=trace))
@@ -82,9 +89,9 @@ def run_task(
 ) -> RunResult:
     db = fresh_database(baseline)
     trace = RunTrace(uuid4().hex, task.task_id)
-    graph = _build_graph(db, trace, supervisor_model, decision_model)
+    graph = build_graph(db, trace, supervisor_model, decision_model)
     try:
-        state = graph.invoke({"trace_id": trace.trace_id, "task": task})
+        state = graph.invoke({"task": task}, config={"run_name": "retail", "metadata": {"task_id": task.task_id}})
     finally:
         if trace_path is not None:
             trace.write(trace_path)

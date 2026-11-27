@@ -6,8 +6,8 @@ from ..tools.retail import apply_action, get_order_and_product, get_payment, get
 from .objects import Decision, Execution, Identity, Intent, Task
 
 
-def supervisor(task, *, supervisor_model):
-    return {"intent": classify_intent(task.query, supervisor_model)}
+def supervisor(task, *, supervisor_model, trace_id):
+    return {"intent": classify_intent(task.query, supervisor_model), "trace_id": trace_id}
 
 
 def identity_verification(task, *, db, trace):

@@ -44,6 +44,33 @@ Choose the two tags independently. Set `--ollama-url` if your server uses a diff
 
 For reusable local settings, copy `.env.example` to `.env`, edit it, and run `source .env` in your shell. CLI flags override those settings. Both `python main.py` and `python -m retail_mas` accept the same arguments.
 
+## Visualize with LangGraph Studio and monitor with LangSmith
+
+From the repository root, run:
+
+```sh
+uv sync --locked
+uv run --locked langgraph dev
+```
+
+Open the **Studio UI** URL printed by the terminal. Select the `retail` graph, create a new thread, and run this input in JSON mode:
+
+```json
+{
+  "task": {
+    "task_id": "studio-demo",
+    "query": "Please process my refund",
+    "order_id": "ORD-006",
+    "email": "maya@example.test",
+    "zip_code": "10038"
+  }
+}
+```
+
+The response should confirm an **$18.00** refund. Inspect the executed nodes and their state in Studio. Start a new thread for each independent trial so Studio starts with empty graph state. The retail fixture is copied into memory for each run.
+
+To save runs in LangSmith, copy `.env.example` to `.env` if needed. Uncomment `LANGSMITH_TRACING=true`, `LANGSMITH_PROJECT=ma-trace`, and `LANGSMITH_API_KEY`, then fill in your LangSmith key locally. Restart `langgraph dev` and run the example again. In LangSmith, open **Tracing → ma-trace** to inspect node inputs, outputs, latency, and any Ollama calls. Use synthetic data in traced runs because trace payloads can include request fields such as email and ZIP code. For terminal runs outside Studio, first load the same settings with `source .env`.
+
 ## Where to read the code
 
 | Path | Purpose |
@@ -53,6 +80,7 @@ For reusable local settings, copy `.env.example` to `.env`, edit it, and run `so
 | `retail_mas/src/nodes.py` and `retail_mas/src/routing.py` | State updates and branch decisions |
 | `retail_mas/src/state.py` and `retail_mas/src/objects.py` | Shared state and validated request and result types |
 | `retail_mas/src/models.py` and `retail_mas/src/prompts.py` | Ollama model setup and model instructions |
+| `langgraph.json` and `retail_mas/src/studio.py` | Local Studio configuration and graph factory |
 | `retail_mas/agents/` | Supervisor and Decision logic |
 | `retail_mas/tools/` | Identity checks, lookups, policy rules, and transaction execution |
 | `retail_mas/database/` and `data/database/` | Fixture loader, runtime copies, and synthetic records |
