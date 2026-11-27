@@ -3,7 +3,7 @@
 from copy import deepcopy
 
 from .objects import Decision, Execution, Identity, Intent, Task
-from .retail_rules import ACTION_BY_INTENT, evaluate, requested_action
+from .retail_rules import ACTION_BY_INTENT, POLICY_BY_INTENT, evaluate, requested_action, transaction_details
 
 
 def verify_identity(db: dict, task: Task) -> Identity:
@@ -33,18 +33,21 @@ def get_policy(db: dict, topic: str | None = None) -> dict:
     policy = db["policies"]
     if topic is None:
         return deepcopy(policy)
+    selected = {"version": policy["version"], "topic": topic}
+    if policy.get("confirmation_required", {}).get(topic):
+        selected["confirmation_required"] = True
     if topic == "returns":
         keys = ("return_window_days", "non_returnable_categories")
     elif topic == "cancellations":
         keys = ("cancellable_status",)
     elif topic == "refunds":
         return {
-            "version": policy["version"], "topic": topic,
+            **selected,
             "refund_requires_return": policy.get("refund_requires_return", True),
         }
     else:
         return {"version": policy["version"], "topic": "unsupported"}
-    return {"version": policy["version"], "topic": topic, **deepcopy({key: policy[key] for key in keys})}
+    return {**selected, **deepcopy({key: policy[key] for key in keys})}
 
 
 def get_payment(db: dict, order_id: str, customer_id: str | None = None) -> dict:
@@ -53,7 +56,7 @@ def get_payment(db: dict, order_id: str, customer_id: str | None = None) -> dict
     return deepcopy(db["payments"][order_id])
 
 
-def apply_action(db: dict, task: Task, intent: Intent, decision: Decision) -> Execution:
+def apply_action(db: dict, task: Task, intent: Intent, decision: Decision, confirmation=None) -> Execution:
     """Revalidate against current records and apply a single runtime mutation."""
     action = decision.action
     if not decision.approved or action is None:
@@ -65,6 +68,9 @@ def apply_action(db: dict, task: Task, intent: Intent, decision: Decision) -> Ex
         return Execution(status="rejected", action=action, error="Authorization could not be verified.")
 
     order_id = identity.order_id
+    if db["policies"].get("confirmation_required", {}).get(POLICY_BY_INTENT[intent]):
+        if confirmation != transaction_details(order_id, decision):
+            return Execution(status="rejected", action=action, error="Transaction confirmation is required.")
     transaction_id = f"{order_id}:{action}"
     prior = db["transactions"].get(transaction_id)
     if prior:

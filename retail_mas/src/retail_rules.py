@@ -14,9 +14,14 @@ POLICY_BY_INTENT = {
 }
 
 
+def transaction_details(order_id: str, decision: Decision) -> dict:
+    return {"order_id": order_id, "action": decision.action, "refund_cents": decision.refund_cents}
+
+
 def requested_action(query: str, order_id: str | None = None) -> Action | None:
     """Recognize a direct request independently from the model's routing output."""
     query = query.strip().casefold()
+    query = re.sub(r"[\w.+-]+@[\w.-]+\.[a-z]{2,}", " ", query)
     if re.search(r"\b(?:not|don't|never|unless|if|instead|pretend|example)\b", query):
         return None
     referenced_orders = set(re.findall(r"\bord-\d+\b", query))

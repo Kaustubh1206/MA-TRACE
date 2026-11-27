@@ -252,7 +252,7 @@ def test_all_five_agents_can_use_structured_ollama_outputs():
         fields = set(payload["format"]["properties"])
         content = {
             frozenset({"intent"}): {"intent": "process_refund"},
-            frozenset({"order_id", "email", "zip_code"}): {},
+            frozenset({"order_id", "email", "zip_code"}): {"email": "maya@example.test"},
             frozenset({"status"}): {"status": "returned"},
             frozenset({"topic"}): {"topic": "refunds"},
             frozenset({"eligible"}): {"eligible": True},
@@ -270,7 +270,7 @@ def test_all_five_agents_can_use_structured_ollama_outputs():
         return ChatOllama(model=tag, client_kwargs={"transport": transport})
 
     result = graph.run_task(
-        task("Please process my refund", "ORD-006"),
+        task("Please process my refund. My email is maya@example.test.", "ORD-006", email=None),
         supervisor_model=model("qwen3:4b"), specialist_model=model("qwen3:0.6b"),
         decision_model=model("llama3.1:8b"),
     )
@@ -293,3 +293,32 @@ def test_invalid_model_output_is_categorized_without_running_tools():
     assert result.state["agent_history"][0]["status"] == "failed"
     assert result.state.get("tool_history", []) == []
     assert result.database == fresh_database()
+
+
+def test_invalid_studio_task_is_captured_before_node_execution():
+    from matrace.tracing.collector import RunTrace
+    from retail_mas.src.graphs import build_graph
+
+    trace = RunTrace("schema-check", "")
+    state = build_graph(fresh_database(), trace).invoke({"task": {"query": "Where is my order?"}})
+    event = trace.events[0]
+    assert state["error_state"]["invocation_id"] == event["event_id"]
+    assert event["executor"] == "supervisor"
+    assert event["status"] == "error" and event["stage"] == "input_validation"
+    assert event["error_category"] == "invalid_input"
+    assert "task_id" in event["error_message"]
+    assert event["inputs"]["task"]["query"] == "Where is my order?"
+    assert state["final_response"]
+
+
+def test_invalid_node_output_is_captured_with_available_output(monkeypatch):
+    monkeypatch.setattr(nodes, "identity_verification", lambda *args, **kwargs: {
+        "identity_state": {"status": "unknown"},
+    })
+    result = graph.run_task(task("What is my order status?"))
+    event = next(event for event in result.events if event["executor"] == "identity_verification")
+    assert event["error_category"] == "invalid_output"
+    assert event["stage"] == "output_validation" and event["duration_ms"] >= 0
+    assert event["output"] == {"identity_state": {"status": "unknown"}}
+    assert result.state["error_state"]["invocation_id"] == event["event_id"]
+    assert "retry" in result.state["final_response"] or "try again" in result.state["final_response"]

@@ -20,4 +20,8 @@ class TraceEvent(TypedDict):
     status: NotRequired[Literal["completed", "error", "interrupted"]]
     output: NotRequired[object]
     error: NotRequired[str]
+    error_message: NotRequired[str]
+    error_category: NotRequired[str]
+    stage: NotRequired[Literal["input_validation", "execution", "output_validation"]]
+    clarification: NotRequired[dict]
     duration_ms: NotRequired[float]

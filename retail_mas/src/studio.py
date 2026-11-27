@@ -20,6 +20,7 @@ def _create_graph():
         specialist_model=make_model(os.getenv("MA_TRACE_SPECIALIST_MODEL"), url),
         decision_model=make_model(os.getenv("MA_TRACE_DECISION_MODEL"), url),
         interactive=True,
+        max_clarification_attempts=int(os.getenv("MA_TRACE_MAX_CLARIFICATION_ATTEMPTS", "2")),
     )
 
 

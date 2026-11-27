@@ -1,6 +1,7 @@
 """Specialized agents and deterministic retail nodes."""
 
 import json
+import re
 
 from langchain_core.messages import HumanMessage, SystemMessage
 from langgraph.types import interrupt
@@ -10,7 +11,8 @@ from ..agents.decision import decide
 from ..agents.supervisor import classify_intent
 from .objects import Decision, Execution, Identity, IdentityDetails, Intent, OrderAssessment, PolicySelection, Task
 from .prompts import IDENTITY_PROMPT, ORDER_PROMPT, POLICY_PROMPT
-from .retail_rules import ACTION_BY_INTENT, POLICY_BY_INTENT, policy_topic, requested_action
+from .retail_rules import ACTION_BY_INTENT, POLICY_BY_INTENT, policy_topic, requested_action, transaction_details
+from .state import PendingAgent
 from .tools import apply_action, get_order_and_product, get_payment, get_policy, verify_identity
 
 
@@ -27,48 +29,155 @@ def structured(model, schema, prompt, content):
     return schema.model_validate(result)
 
 
-def supervisor(task, *, supervisor_model, trace_id):
-    intent = classify_intent(task.query, supervisor_model)
-    action = requested_action(task.query, task.order_id)
-    if intent in ACTION_BY_INTENT and ACTION_BY_INTENT[intent] != action:
-        intent = "clarify"
-    return {"intent": intent, "requested_action": action, "trace_id": trace_id}
+IDENTITY_FIELDS = ("order_id", "email", "zip_code")
+DETAIL_PATTERNS = {
+    "order_id": r"ORD-\d+",
+    "email": r"[^\s@]+@[^\s@]+\.[^\s@,;]+",
+    "zip_code": r"\d{5}",
+}
 
 
-def identity_verification(task, *, db, trace, specialist_model):
+def missing_details(task):
+    return [name for name in IDENTITY_FIELDS if not (getattr(task, name) or "").strip()]
+
+
+def ask(component: PendingAgent, question, fields=(), *, transaction=None):
+    return {
+        "pending_agent": component,
+        "clarification_question": question,
+        "clarification_request": {
+            "requesting_component": component, "pending_agent": component, "question": question,
+            "expected_fields": list(fields), "transaction": transaction,
+        },
+    }
+
+
+def order_ids(query):
+    return set(re.findall(r"\bORD-\d+\b", query.upper()))
+
+
+def explicit_details(text, fields):
+    for key in fields:
+        if re.fullmatch(DETAIL_PATTERNS[key], text, re.IGNORECASE):
+            return {key: text}
+    details = {}
+    for part in re.split(r"[,;\n]", text):
+        key, _, value = part.partition(":")
+        key = key.strip().casefold()
+        if key not in fields or key in details:
+            return None
+        details[key] = value.strip()
+    return details
+
+
+def supervisor(task, intent=None, clarification_reply=None, *, supervisor_model, trace_id, interactive):
     updates = {}
-    if specialist_model is not None:
-        details = structured(specialist_model, IdentityDetails, IDENTITY_PROMPT, task.query)
-        # Only accept extracted values that actually occur in the customer's request.
+    if clarification_reply is None:
+        intent = classify_intent(task.query, supervisor_model)
+        action = requested_action(task.query, task.order_id)
+        if intent in ACTION_BY_INTENT and ACTION_BY_INTENT[intent] != action:
+            intent = "clarify"
+        updates = {"intent": intent, "requested_action": action, "trace_id": trace_id}
+
+    if interactive and intent not in ("public_policy", "clarify") and "order_id" in missing_details(task):
+        referenced = order_ids(task.query)
+        if len(referenced) == 1:
+            updates["task"] = task.model_copy(update={"order_id": next(iter(referenced))})
+        else:
+            updates |= ask(
+                "supervisor", "Which order is this about? Please supply the missing order details.",
+                missing_details(task),
+            )
+    return updates
+
+
+def identity_verification(task, clarification_reply=None, *, db, trace, specialist_model):
+    missing = missing_details(task)
+    text = clarification_reply.get("text") if clarification_reply else None
+    updates = {}
+    if missing and specialist_model is not None and (text or clarification_reply is None):
+        source = text or task.query
+        details = structured(specialist_model, IdentityDetails, IDENTITY_PROMPT, source)
+        # Extract only values that were actually supplied by the customer.
         for key, value in details.model_dump(exclude_none=True).items():
-            if not getattr(task, key) and value.strip() and value.casefold() in task.query.casefold():
+            value = value.strip()
+            if key in missing and value and value.casefold() in source.casefold():
                 updates[key] = value
     verified_task = task.model_copy(update=updates) if updates else task
     identity = call_tool(trace, "verify_identity", verify_identity, {"task": verified_task}, db=db)
     state = {"identity_state": identity}
     if updates:
         state["task"] = verified_task
+    if identity.status == "missing_details":
+        state |= ask(
+            "identity_verification", "Please supply the missing order ID, email, or ZIP code.",
+            missing_details(verified_task),
+        )
     return state
 
 
-def clarification(task):
-    reply = interrupt({
-        "question": "Please supply the missing order ID, email, or ZIP code.",
-        "expected_fields": [key for key in ("order_id", "email", "zip_code") if not getattr(task, key)],
-    })
+def clarification(task, clarification_request):
+    request = clarification_request
+    reply = interrupt(request)
+    updates = {
+        "pending_agent": None, "clarification_question": None, "clarification_request": None,
+        "clarification_reply": {
+            "clarification_id": request["clarification_id"], "pending_agent": request["pending_agent"],
+            "status": "invalid_reply", "text": None,
+        },
+    }
+    result = updates["clarification_reply"]
+    if request["transaction"]:
+        value = reply.get("confirmed") if isinstance(reply, dict) and set(reply) == {"confirmed"} else reply
+        if isinstance(value, str):
+            value = {"yes": True, "no": False}.get(value.strip().casefold())
+        if type(value) is bool:
+            result["status"] = "confirmed" if value else "declined"
+            if value:
+                updates["confirmation"] = request["transaction"]
+        return updates
+
+    fields = request["expected_fields"]
+    if isinstance(reply, str) and reply.strip():
+        text = reply.strip()
+        explicit = explicit_details(text, fields)
+        if explicit:
+            reply = explicit
+        elif request["pending_agent"] == "identity_verification":
+            result.update(status="free_text", text=text)
+            return updates
+
     try:
         details = IdentityDetails.model_validate(reply)
     except ValidationError:
-        return {"clarification_count": 1}
-    updates = {
+        return updates
+    provided = {
         key: value.strip()
         for key, value in details.model_dump(exclude_none=True).items()
-        if value.strip() and not getattr(task, key)
+        if key in fields and re.fullmatch(DETAIL_PATTERNS[key], value.strip(), re.IGNORECASE)
     }
-    return {"task": task.model_copy(update=updates), "clarification_count": 1}
+    if provided:
+        result.update(status="provided", provided_fields=list(provided))
+        updates["task"] = task.model_copy(update=provided)
+        if "order_id" in provided:
+            updates["order_choice_confirmed"] = True
+    return updates
 
 
-def order_and_product(identity_state, *, db, trace, specialist_model):
+def order_and_product(
+    task, intent, identity_state, clarification_reply=None, order_choice_confirmed=False, *,
+    db, trace, specialist_model,
+):
+    updates = {}
+    options = order_ids(task.query) if intent == "order_status" else set()
+    if clarification_reply and "order_id" in clarification_reply.get("provided_fields", []):
+        identity_state = call_tool(trace, "verify_identity", verify_identity, {"task": task}, db=db)
+        updates["identity_state"] = identity_state
+        if identity_state.status != "authorized":
+            return updates
+    elif len(options) > 1 and not order_choice_confirmed:
+        return ask("order_and_product", "Which of the orders in your request should I check?", ("order_id",))
+
     if not identity_state.customer_id or not identity_state.order_id:
         raise ValueError("A verified customer and order are required.")
     facts = call_tool(
@@ -78,7 +187,7 @@ def order_and_product(identity_state, *, db, trace, specialist_model):
     if specialist_model is not None:
         assessment = structured(specialist_model, OrderAssessment, ORDER_PROMPT, json.dumps(facts["order"]))
         facts["order"]["status"] = assessment.status
-    return {"order_state": facts}
+    return {**updates, "order_state": facts}
 
 
 def policy(task, intent, *, db, trace, specialist_model):
@@ -100,31 +209,49 @@ def payment_information(identity_state, *, db, trace):
     return {"payment_state": payment}
 
 
-def decision(task, intent, order_state, policy_state, payment_state=None, *, decision_model):
+def decision(
+    task, intent, order_state, policy_state, payment_state=None, decision_state=None,
+    clarification_reply=None, confirmation=None, *, decision_model,
+):
     if policy_state["topic"] != POLICY_BY_INTENT[intent]:
         raise ValueError("The retrieved policy does not match the requested operation.")
-    result = decide(
-        task, intent, order_state["order"], order_state["product"], policy_state, payment_state, decision_model,
-    )
-    return {"decision_state": result}
+    if clarification_reply and clarification_reply["status"] == "declined":
+        return {"clarification_notice": "The transaction was not confirmed. No action was taken."}
+    updates = {}
+    if decision_state is None or clarification_reply is None:
+        decision_state = decide(
+            task, intent, order_state["order"], order_state["product"], policy_state, payment_state, decision_model,
+        )
+        updates["decision_state"] = decision_state
+    if decision_state.approved and decision_state.action and policy_state.get("confirmation_required"):
+        transaction = transaction_details(task.order_id.strip().upper(), decision_state)
+        if confirmation != transaction:
+            updates |= ask(
+                "decision", f"Confirm {transaction['action']} for {transaction['order_id']} "
+                f"with a refund of {_usd(transaction['refund_cents'])}?", transaction=transaction,
+            )
+    return updates
 
 
-def action_execution(task, intent, decision_state, *, db, trace):
-    result = call_tool(
-        trace, "apply_action", apply_action, {"task": task, "intent": intent, "decision": decision_state}, db=db,
-    )
+def action_execution(task, intent, decision_state, confirmation=None, *, db, trace):
+    arguments = {"task": task, "intent": intent, "decision": decision_state}
+    if confirmation is not None:
+        arguments["confirmation"] = confirmation
+    result = call_tool(trace, "apply_action", apply_action, arguments, db=db)
     return {"execution_result": result}
 
 
 def response_generation(
-    task, intent=None, identity_state=None, order_state=None, policy_state=None,
-    decision_state=None, execution_result=None, error_state=None,
+    task=None, intent=None, identity_state=None, order_state=None, policy_state=None,
+    decision_state=None, execution_result=None, error_state=None, clarification_notice=None,
 ):
     if error_state:
         if error_state["component"] == "action_execution":
             message = "I couldn't confirm that the requested action succeeded."
         else:
             message = "I couldn't complete this step. Please try again."
+    elif clarification_notice:
+        message = clarification_notice
     elif intent == "public_policy":
         message = policy_response(policy_state)
     else:
